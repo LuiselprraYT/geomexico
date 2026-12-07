@@ -1,0 +1,8 @@
+*.exe
+*.dll
+*.a
+*.zip
+raylib.h
+raymath.h
+rlgl.h
+PropuestaJuego_383080_383053.pdf
