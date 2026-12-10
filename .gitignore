@@ -1,8 +1,10 @@
 *.exe
+*.out
 *.dll
 *.a
+*.o
 *.zip
-raylib.h
-raymath.h
-rlgl.h
+geomexico
+cali_coords
+comp_datos
 PropuestaJuego_383080_383053.pdf
