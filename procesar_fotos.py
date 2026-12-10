@@ -42,4 +42,4 @@ with open(ARCHIVO_TXT, "w", encoding="utf-8") as txt:
         guia = os.path.splitext(nombre_orig)[0]
         txt.write(f"{idx}|NOMBRE_AQUI ({guia})|ESTADO_AQUI|PISTA_AQUI|assets/lugares/{nombre_nuevo}|0|0\n")
 
-print(f"Listo: {len(archivos)} imágenes optimizadas en '{CARPETA_SALIDA}/' y plantilla '{ARCHIVO_TXT}' creada.")
+print(f"creada")
