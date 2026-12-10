@@ -69,6 +69,7 @@ typedef struct
 	bool rondaRespondida;
 	bool mapaAmpliado;
 	bool fotoAmpliada;
+	bool pistaExtraUsada;
 	float zoomMapa;
 	Vector2 centroMapa;
 	bool arrastrandoMapa;
@@ -226,6 +227,7 @@ void inicializarJuego(Juego *juego)
 	juego->rondaRespondida = false;
 	juego->mapaAmpliado = false;
 	juego->fotoAmpliada = false;
+	juego->pistaExtraUsada = false;
 	juego->zoomMapa = ZOOM_MIN_MAPA;
 	juego->centroMapa = (Vector2){0.0f, 0.0f};
 	juego->arrastrandoMapa = false;
@@ -355,6 +357,14 @@ void confirmarUbicacionRonda(Juego *juego)
 	float dy = juego->clicMapa.y - (float)actual->y;
 	float distancia = sqrtf(dx * dx + dy * dy);
 	int puntosRonda = calcularPuntaje(distancia);
+	if (juego->pistaExtraUsada)
+	{
+		puntosRonda -= 250;
+		if (puntosRonda < 0)
+		{
+			puntosRonda = 0;
+		}
+	}
 
 	juego->ultimaDistanciaPx = distancia;
 	juego->ultimoPuntaje = puntosRonda;
@@ -376,6 +386,7 @@ void iniciarNuevaPartida(Juego *juego)
 	juego->clicMapa = (Vector2){0.0f, 0.0f};
 	juego->ultimaDistanciaPx = 0.0f;
 	juego->ultimoPuntaje = 0;
+	juego->pistaExtraUsada = false;
 	resetearCamaraMapa(juego);
 
 	if (juego->totalLugares <= 0)
@@ -445,6 +456,7 @@ void avanzarSiguienteRonda(Juego *juego)
 	juego->rondaRespondida = false;
 	juego->mapaAmpliado = false;
 	juego->fotoAmpliada = false;
+	juego->pistaExtraUsada = false;
 	juego->clicMapa = (Vector2){0.0f, 0.0f};
 	juego->ultimaDistanciaPx = 0.0f;
 	juego->ultimoPuntaje = 0;
@@ -675,22 +687,24 @@ void manejarYRenderizarMapa(Juego *juego, const Lugar *actual, Rectangle areaMap
 		// Continuar arrastre izquierdo aunque el cursor roce el borde
 		if (juego->arrastrandoMapa && IsMouseButtonDown(MOUSE_BUTTON_LEFT))
 		{
-			float dx = mouse.x - juego->inicioArrastreMouse.x;
-			float dy = mouse.y - juego->inicioArrastreMouse.y;
-			if (sqrtf(dx * dx + dy * dy) > 5.0f)
+			if (juego->zoomMapa > ZOOM_MIN_MAPA + 0.1f)
 			{
-				juego->seMovioArrastre = true;
-			}
-			if (juego->seMovioArrastre && juego->zoomMapa > ZOOM_MIN_MAPA)
-			{
-				Vector2 delta = GetMouseDelta();
-				juego->centroMapa.x -= delta.x / cam.zoom;
-				juego->centroMapa.y -= delta.y / cam.zoom;
-				limitarCamaraMapa(juego, areaMapa);
-				cam.target = juego->centroMapa;
+				float dx = mouse.x - juego->inicioArrastreMouse.x;
+				float dy = mouse.y - juego->inicioArrastreMouse.y;
+				if (sqrtf(dx * dx + dy * dy) > 8.0f)
+				{
+					juego->seMovioArrastre = true;
+				}
+				if (juego->seMovioArrastre && juego->zoomMapa > ZOOM_MIN_MAPA)
+				{
+					Vector2 delta = GetMouseDelta();
+					juego->centroMapa.x -= delta.x / cam.zoom;
+					juego->centroMapa.y -= delta.y / cam.zoom;
+					limitarCamaraMapa(juego, areaMapa);
+					cam.target = juego->centroMapa;
+				}
 			}
 		}
-
 		// Soltar boton izquierdo sin arrastrar: colocar o mover pin tentativo
 		if (juego->arrastrandoMapa && IsMouseButtonReleased(MOUSE_BUTTON_LEFT))
 		{
@@ -1125,11 +1139,35 @@ void actualizarYDibujarPartida(Juego *juego)
 		DrawRectangleRoundedLinesEx(badgePista, 0.35f, 8, 1.0f, COLOR_DORADO);
 		dibujarTextoCentrado(juego->fontBold, "PISTA", badgePista, 15.0f, COLOR_DORADO);
 
-		Rectangle cajaPista = {padX, panelInfo.y + 50.0f, infoW, 180.0f};
+		Rectangle cajaPista = {padX, panelInfo.y + 48.0f, infoW, 145.0f};
 		dibujarTextoEnvuelto(juego->fontRegular, actual->pista, cajaPista, 18.0f, 5.0f, COLOR_TEXTO);
 
-		Rectangle cajaEpoca = {padX, panelInfo.y + panelInfo.height - 102.0f, infoW, 42.0f};
+		Rectangle cajaEpoca = {padX, panelInfo.y + panelInfo.height - 134.0f, infoW, 32.0f};
 		dibujarTextoEnvuelto(juego->fontRegular, TextFormat("Época: %s", actual->epoca), cajaEpoca, 15.0f, 3.0f, COLOR_TEXTO_SUAVE);
+
+		// Boton rojo de pista extra (-250 pts) o recuadro con el estado revelado
+		Rectangle cajaExtra = {padX, panelInfo.y + panelInfo.height - 96.0f, infoW, 36.0f};
+		if (!juego->pistaExtraUsada)
+		{
+			bool hoverExtra = interactivoFondo && detectarBoton(cajaExtra);
+			if (hoverExtra)
+			{
+				hoverBoton = true;
+			}
+			DrawRectangleRounded(cajaExtra, 0.22f, 8, hoverExtra ? COLOR_ROJO_HOVER : COLOR_ROJO);
+			dibujarTextoCentrado(juego->fontBold, "REVELAR ESTADO (-250 PTS)", cajaExtra, 14.0f, COLOR_TEXTO);
+
+			if (hoverExtra && IsMouseButtonPressed(MOUSE_BUTTON_LEFT))
+			{
+				juego->pistaExtraUsada = true;
+			}
+		}
+		else
+		{
+			DrawRectangleRounded(cajaExtra, 0.22f, 8, (Color){249, 115, 22, 35});
+			DrawRectangleRoundedLinesEx(cajaExtra, 0.22f, 8, 1.0f, COLOR_PIN_USUARIO);
+			dibujarTextoCentrado(juego->fontBold, TextFormat("Estado: %s (-250 pts)", actual->estado), cajaExtra, 15.0f, COLOR_DORADO);
+		}
 
 		Rectangle btnConfirmar = {padX, panelInfo.y + panelInfo.height - 50.0f, infoW, 38.0f};
 		bool hoverConf = interactivoFondo && juego->tieneSeleccion && detectarBoton(btnConfirmar);
