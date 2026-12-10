@@ -8,6 +8,9 @@
 
 #define MAX_LUGARES 70
 #define RONDAS_POR_PARTIDA 5
+#define MAX_HISTORIAL_PUNTAJES 200
+#define TOP_CLASIFICACIONES 5
+#define ARCHIVO_PUNTAJES "puntajes.bin"
 #define DISTANCIA_TOLERANCIA_PX 25.0f
 #define DISTANCIA_MAXIMA_PUNTOS_PX 1200.0f
 #define PUNTOS_MAX_RONDA 1000
@@ -71,6 +74,9 @@ typedef struct
 	bool mapaAmpliado;
 	bool fotoAmpliada;
 	bool pistaExtraUsada;
+	bool mostrarClasificaciones;
+	int topPuntajes[TOP_CLASIFICACIONES];
+	int totalTopPuntajes;
 	float zoomMapa;
 	Vector2 centroMapa;
 	bool arrastrandoMapa;
@@ -100,6 +106,8 @@ void confirmarUbicacionRonda(Juego *juego);
 void cargarTexturaRonda(Juego *juego);
 void liberarTexturaRonda(Juego *juego);
 void avanzarSiguienteRonda(Juego *juego);
+void guardarYOrdenarPuntajesBinario(Juego *juego, int nuevoPuntaje);
+void cargarTopPuntajesBinario(Juego *juego);
 int calcularPuntaje(float distanciaPx);
 float calcularDistanciaKm(float distanciaPx);
 Rectangle calcularRectanguloMapa(const Juego *juego, Rectangle areaDisponible);
@@ -166,18 +174,23 @@ static Font cargarFuenteEspanol(const char *ruta, int baseSize, bool *cargada)
 	return GetFontDefault();
 }
 
-// bucle principal de renderizado
+// bucle principal de renderizado con resolucion virtual fija 1280x720
 int main(void)
 {
-	srand(time(NULL));
-	const int anchoPantalla = 1280;
-	const int altoPantalla = 720;
+	srand((unsigned int)time(NULL));
+	const int anchoVirtual = 1280;
+	const int altoVirtual = 720;
 	EstadoJuego estadoAnterior = ESTADO_MENU;
 
-	SetConfigFlags(FLAG_MSAA_4X_HINT);
-	InitWindow(anchoPantalla, altoPantalla, "GeoMexico");
+	SetConfigFlags(FLAG_MSAA_4X_HINT | FLAG_WINDOW_RESIZABLE);
+	InitWindow(anchoVirtual, altoVirtual, "GeoMexico");
+	SetWindowMinSize(960, 540);
 	SetExitKey(KEY_NULL);
 	SetTargetFPS(60);
+
+	// Lienzo virtual 1280x720 para mantener proporciones exactas al maximizar
+	RenderTexture2D lienzo = LoadRenderTexture(anchoVirtual, altoVirtual);
+	SetTextureFilter(lienzo.texture, TEXTURE_FILTER_BILINEAR);
 
 	InitAudioDevice();
 	SetMasterVolume(1.0f);
@@ -189,46 +202,75 @@ int main(void)
 
 	while (!WindowShouldClose() && !juego.salir)
 	{
-		UpdateMusicStream(mus);
-		if(juego.estadoActual != estadoAnterior)
+		// Calcular escala y margenes para mapear el mouse de pantalla real a 1280x720
+		float winW = (float)GetScreenWidth();
+		float winH = (float)GetScreenHeight();
+		float escalaX = winW / (float)anchoVirtual;
+		float escalaY = winH / (float)altoVirtual;
+		float escala = (escalaX < escalaY) ? escalaX : escalaY;
+		if (escala <= 0.0f)
+			escala = 1.0f;
+
+		float offsetX = (winW - (float)anchoVirtual * escala) * 0.5f;
+		float offsetY = (winH - (float)altoVirtual * escala) * 0.5f;
+
+		SetMouseOffset((int)(-offsetX), (int)(-offsetY));
+		SetMouseScale(1.0f / escala, 1.0f / escala);
+
+		if (!juego.mute)
+		{
+			UpdateMusicStream(mus);
+		}
+
+		if (juego.estadoActual != estadoAnterior)
 		{
 			StopMusicStream(mus);
-			char nombre[50];
+			UnloadMusicStream(mus);
+			char nombre[64];
 			switch (juego.estadoActual)
 			{
-				case ESTADO_MENU:
-					mus = LoadMusicStream("assets/musica/menu.mp3");
-					break;
+			case ESTADO_MENU:
+				mus = LoadMusicStream("assets/musica/menu.mp3");
+				break;
 
-				case ESTADO_JUEGO:
-					snprintf(nombre, 50, "assets/musica/puzzle-%d.mp3", 1 + rand() % 3);
-					mus = LoadMusicStream(nombre);
-					break;
+			case ESTADO_JUEGO:
+				snprintf(nombre, sizeof(nombre), "assets/musica/puzzle-%d.mp3", 1 + rand() % 3);
+				mus = LoadMusicStream(nombre);
+				break;
 
-				case ESTADO_RESULTADOS:
-					snprintf(nombre, 50, "assets/musica/resultados-%d.mp3", 1 + rand() % 2);
-					mus = LoadMusicStream(nombre);
-					break;
+			case ESTADO_RESULTADOS:
+				snprintf(nombre, sizeof(nombre), "assets/musica/resultados-%d.mp3", 1 + rand() % 2);
+				mus = LoadMusicStream(nombre);
+				break;
 			}
-			PlayMusicStream(mus);
+			if (!juego.mute)
+			{
+				PlayMusicStream(mus);
+			}
 		}
 		estadoAnterior = juego.estadoActual;
 
-		if (IsKeyPressed(KEY_S))
+		Rectangle areaBtnSonido = {(float)anchoVirtual - 255.0f, 11.0f, 128.0f, 32.0f};
+		bool clicBtnSonido = (juego.estadoActual == ESTADO_JUEGO && !juego.mapaAmpliado && !juego.fotoAmpliada &&
+							  CheckCollisionPointRec(GetMousePosition(), areaBtnSonido) &&
+							  IsMouseButtonPressed(MOUSE_BUTTON_LEFT));
+
+		if (IsKeyPressed(KEY_S) || clicBtnSonido)
 		{
 			juego.mute = !juego.mute;
-			if(juego.mute)
-				StopMusicStream(mus);
+			if (juego.mute)
+				PauseMusicStream(mus);
 			else
-				PlayMusicStream(mus);
-
+				ResumeMusicStream(mus);
 		}
-		if (IsKeyPressed(KEY_F11))
+
+		if (IsKeyPressed(KEY_F11) || IsKeyPressed(KEY_F))
 		{
-			ToggleFullscreen();
+			ToggleBorderlessWindowed();
 		}
 
-		BeginDrawing();
+		// 1. Dibujar todo el juego sobre el lienzo fijo 1280x720
+		BeginTextureMode(lienzo);
 		ClearBackground(COLOR_FONDO);
 
 		switch (juego.estadoActual)
@@ -245,10 +287,22 @@ int main(void)
 			actualizarYDibujarResultados(&juego);
 			break;
 		}
+		EndTextureMode();
 
+		// 2. Proyectar el lienzo escalado a la ventana actual
+		BeginDrawing();
+		ClearBackground((Color){8, 11, 16, 255});
+		Rectangle src = {0.0f, 0.0f, (float)lienzo.texture.width, -(float)lienzo.texture.height};
+		Rectangle dst = {offsetX, offsetY, (float)anchoVirtual * escala, (float)altoVirtual * escala};
+		DrawTexturePro(lienzo.texture, src, dst, (Vector2){0.0f, 0.0f}, 0.0f, WHITE);
 		EndDrawing();
 	}
 
+	SetMouseOffset(0, 0);
+	SetMouseScale(1.0f, 1.0f);
+	UnloadRenderTexture(lienzo);
+	StopMusicStream(mus);
+	UnloadMusicStream(mus);
 	liberarRecursos(&juego);
 	CloseAudioDevice();
 	CloseWindow();
@@ -270,6 +324,8 @@ void inicializarJuego(Juego *juego)
 	juego->mapaAmpliado = false;
 	juego->fotoAmpliada = false;
 	juego->pistaExtraUsada = false;
+	juego->mostrarClasificaciones = false;
+	juego->totalTopPuntajes = 0;
 	juego->zoomMapa = ZOOM_MIN_MAPA;
 	juego->centroMapa = (Vector2){0.0f, 0.0f};
 	juego->arrastrandoMapa = false;
@@ -289,6 +345,15 @@ void inicializarJuego(Juego *juego)
 		SetTextureFilter(juego->logo, TEXTURE_FILTER_BILINEAR);
 	}
 
+	Image icono = LoadImage("assets/logo.png");
+	if (icono.data != NULL)
+	{
+		SetWindowIcon(icono);
+		UnloadImage(icono);
+	}
+
+	juego->mapaMexico = LoadTexture("assets/mapa_mexico.png");
+
 	juego->mapaMexico = LoadTexture("assets/mapa_mexico.png");
 	if (juego->mapaMexico.id > 0)
 	{
@@ -296,6 +361,7 @@ void inicializarJuego(Juego *juego)
 	}
 
 	cargarDatosDesdeArchivo(juego, "lugares.txt");
+	cargarTopPuntajesBinario(juego);
 }
 
 // carga tipografias personalizadas desde assets/fonts
@@ -366,6 +432,86 @@ void cargarDatosDesdeArchivo(Juego *juego, const char *rutaTxt)
 	fclose(f);
 }
 
+// lee el historial binario, ordena descendente con metodo burbuja y extrae Top 5
+void cargarTopPuntajesBinario(Juego *juego)
+{
+	juego->totalTopPuntajes = 0;
+	FILE *f = fopen(ARCHIVO_PUNTAJES, "rb");
+	if (!f)
+	{
+		return;
+	}
+
+	int historial[MAX_HISTORIAL_PUNTAJES];
+	int totalLeidos = (int)fread(historial, sizeof(int), MAX_HISTORIAL_PUNTAJES, f);
+	fclose(f);
+
+	// Ordenacion de burbuja (Bubble Sort) en orden descendente
+	for (int i = 0; i < totalLeidos - 1; i++)
+	{
+		for (int j = 0; j < totalLeidos - i - 1; j++)
+		{
+			if (historial[j] < historial[j + 1])
+			{
+				int temp = historial[j];
+				historial[j] = historial[j + 1];
+				historial[j + 1] = temp;
+			}
+		}
+	}
+
+	int limite = (totalLeidos < TOP_CLASIFICACIONES) ? totalLeidos : TOP_CLASIFICACIONES;
+	for (int i = 0; i < limite; i++)
+	{
+		juego->topPuntajes[i] = historial[i];
+	}
+	juego->totalTopPuntajes = limite;
+}
+
+// guarda el puntaje final en puntajes.bin y actualiza la tabla Top 5
+void guardarYOrdenarPuntajesBinario(Juego *juego, int nuevoPuntaje)
+{
+	int historial[MAX_HISTORIAL_PUNTAJES];
+	int total = 0;
+
+	FILE *fLectura = fopen(ARCHIVO_PUNTAJES, "rb");
+	if (fLectura)
+	{
+		total = (int)fread(historial, sizeof(int), MAX_HISTORIAL_PUNTAJES - 1, fLectura);
+		fclose(fLectura);
+	}
+
+	historial[total++] = nuevoPuntaje;
+
+	// Ordenacion de burbuja (Bubble Sort) de mayor a menor
+	for (int i = 0; i < total - 1; i++)
+	{
+		for (int j = 0; j < total - i - 1; j++)
+		{
+			if (historial[j] < historial[j + 1])
+			{
+				int temp = historial[j];
+				historial[j] = historial[j + 1];
+				historial[j + 1] = temp;
+			}
+		}
+	}
+
+	FILE *fEscritura = fopen(ARCHIVO_PUNTAJES, "wb");
+	if (fEscritura)
+	{
+		fwrite(historial, sizeof(int), (size_t)total, fEscritura);
+		fclose(fEscritura);
+	}
+
+	int limite = (total < TOP_CLASIFICACIONES) ? total : TOP_CLASIFICACIONES;
+	for (int i = 0; i < limite; i++)
+	{
+		juego->topPuntajes[i] = historial[i];
+	}
+	juego->totalTopPuntajes = limite;
+}
+
 // centra y restablece el zoom del mapa al tamano completo
 void resetearCamaraMapa(Juego *juego)
 {
@@ -425,6 +571,7 @@ void iniciarNuevaPartida(Juego *juego)
 	juego->rondaRespondida = false;
 	juego->mapaAmpliado = false;
 	juego->fotoAmpliada = false;
+	juego->mostrarClasificaciones = false;
 	juego->clicMapa = (Vector2){0.0f, 0.0f};
 	juego->ultimaDistanciaPx = 0.0f;
 	juego->ultimoPuntaje = 0;
@@ -488,7 +635,7 @@ void liberarTexturaRonda(Juego *juego)
 	}
 }
 
-// avanza a la siguiente ronda o muestra la pantalla de resultados
+// avanza a la siguiente ronda o muestra la pantalla de resultados y guarda puntaje
 void avanzarSiguienteRonda(Juego *juego)
 {
 	liberarTexturaRonda(juego);
@@ -506,6 +653,8 @@ void avanzarSiguienteRonda(Juego *juego)
 
 	if (juego->rondaActual >= juego->totalRondas)
 	{
+		guardarYOrdenarPuntajesBinario(juego, juego->puntaje);
+		juego->mostrarClasificaciones = true;
 		juego->estadoActual = ESTADO_RESULTADOS;
 	}
 	else
@@ -717,19 +866,37 @@ void manejarYRenderizarMapa(Juego *juego, const Lugar *actual, Rectangle areaMap
 				cam.target = juego->centroMapa;
 			}
 
-			// Inicio de clic o arrastre con boton izquierdo
+			// Clic izquierdo en 1.0x coloca pin al instante; con zoom > 1.0x prepara clic o arrastre
 			if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT))
 			{
-				juego->arrastrandoMapa = true;
-				juego->inicioArrastreMouse = mouse;
-				juego->seMovioArrastre = false;
+				if (juego->zoomMapa <= ZOOM_MIN_MAPA + 0.05f)
+				{
+					juego->arrastrandoMapa = false;
+					juego->seMovioArrastre = false;
+					if (!juego->rondaRespondida)
+					{
+						Vector2 mundo = GetScreenToWorld2D(mouse, cam);
+						if (mundo.x >= 0.0f && mundo.x <= (float)juego->mapaMexico.width &&
+							mundo.y >= 0.0f && mundo.y <= (float)juego->mapaMexico.height)
+						{
+							juego->clicMapa = mundo;
+							juego->tieneSeleccion = true;
+						}
+					}
+				}
+				else
+				{
+					juego->arrastrandoMapa = true;
+					juego->inicioArrastreMouse = mouse;
+					juego->seMovioArrastre = false;
+				}
 			}
 		}
 
-		// Continuar arrastre izquierdo aunque el cursor roce el borde
+		// Continuar arrastre izquierdo cuando hay zoom > 1.0x
 		if (juego->arrastrandoMapa && IsMouseButtonDown(MOUSE_BUTTON_LEFT))
 		{
-			if (juego->zoomMapa > ZOOM_MIN_MAPA + 0.1f)
+			if (juego->zoomMapa > ZOOM_MIN_MAPA + 0.05f)
 			{
 				float dx = mouse.x - juego->inicioArrastreMouse.x;
 				float dy = mouse.y - juego->inicioArrastreMouse.y;
@@ -737,7 +904,7 @@ void manejarYRenderizarMapa(Juego *juego, const Lugar *actual, Rectangle areaMap
 				{
 					juego->seMovioArrastre = true;
 				}
-				if (juego->seMovioArrastre && juego->zoomMapa > ZOOM_MIN_MAPA)
+				if (juego->seMovioArrastre)
 				{
 					Vector2 delta = GetMouseDelta();
 					juego->centroMapa.x -= delta.x / cam.zoom;
@@ -747,6 +914,7 @@ void manejarYRenderizarMapa(Juego *juego, const Lugar *actual, Rectangle areaMap
 				}
 			}
 		}
+
 		// Soltar boton izquierdo sin arrastrar: colocar o mover pin tentativo
 		if (juego->arrastrandoMapa && IsMouseButtonReleased(MOUSE_BUTTON_LEFT))
 		{
@@ -953,8 +1121,8 @@ float dibujarTextoEnvuelto(Font font, const char *texto, Rectangle area, float f
 // logica e interfaz grafica del menu principal
 void actualizarYDibujarMenu(Juego *juego)
 {
-	int w = GetScreenWidth();
-	int h = GetScreenHeight();
+	int w = 1280;
+	int h = 720;
 	bool sobreBoton = false;
 
 	float cardW = 540.0f;
@@ -1026,6 +1194,8 @@ void actualizarYDibujarPartida(Juego *juego)
 	if (IsKeyPressed(KEY_M) && !juego->fotoAmpliada)
 	{
 		juego->mapaAmpliado = !juego->mapaAmpliado;
+		juego->arrastrandoMapa = false;
+		juego->seMovioArrastre = false;
 	}
 
 	if (IsKeyPressed(KEY_R) && !juego->fotoAmpliada)
@@ -1056,13 +1226,14 @@ void actualizarYDibujarPartida(Juego *juego)
 		return;
 	}
 
-	int w = GetScreenWidth();
-	int h = GetScreenHeight();
+	int w = 1280;
+	int h = 720;
 	const Lugar *actual = &juego->lugares[juego->indicesRonda[juego->rondaActual]];
 	bool interactivoFondo = !juego->mapaAmpliado && !juego->fotoAmpliada;
 	bool hoverMapa = false;
 	bool hoverBoton = false;
 	bool confirmoEnFrame = false;
+	bool abrioModalEnFrame = false;
 
 	// barra superior
 	DrawRectangle(0, 0, w, 54, COLOR_BARRA);
@@ -1071,7 +1242,22 @@ void actualizarYDibujarPartida(Juego *juego)
 
 	const char *txtPuntaje = TextFormat("Puntaje: %d", juego->puntaje);
 	float anchoPuntaje = medirAnchoTexto(juego->fontBold, txtPuntaje, 24.0f);
-	dibujarTexto(juego->fontBold, txtPuntaje, (float)w - anchoPuntaje - 140.0f, 14.0f, 24.0f, COLOR_DORADO);
+	dibujarTexto(juego->fontBold, txtPuntaje, (float)w - anchoPuntaje - 275.0f, 14.0f, 24.0f, COLOR_DORADO);
+
+	// Boton indicador de sonido ([S] o clic)
+	Rectangle btnSonido = {(float)w - 255.0f, 11.0f, 128.0f, 32.0f};
+	bool hoverSonido = interactivoFondo && detectarBoton(btnSonido);
+	if (hoverSonido)
+	{
+		hoverBoton = true;
+	}
+	Color bgSonido = juego->mute
+						 ? (hoverSonido ? COLOR_ROJO_HOVER : COLOR_ROJO)
+						 : (hoverSonido ? COLOR_TARJETA : COLOR_TARJETA_ALT);
+	DrawRectangleRounded(btnSonido, 0.25f, 8, bgSonido);
+	DrawRectangleRoundedLinesEx(btnSonido, 0.25f, 8, 1.0f, juego->mute ? COLOR_ROJO_HOVER : COLOR_BORDE);
+	dibujarTextoCentrado(juego->fontBold, juego->mute ? "SONIDO: OFF [S]" : "SONIDO: ON [S]", btnSonido, 14.0f,
+						 juego->mute ? COLOR_TEXTO : COLOR_TEXTO_SUAVE);
 
 	Rectangle btnMenu = {(float)w - 115.0f, 11.0f, 95.0f, 32.0f};
 	bool hoverMenu = interactivoFondo && detectarBoton(btnMenu);
@@ -1149,6 +1335,7 @@ void actualizarYDibujarPartida(Juego *juego)
 		if ((hoverFoto || hoverBtnFoto) && IsMouseButtonPressed(MOUSE_BUTTON_LEFT))
 		{
 			juego->fotoAmpliada = true;
+			abrioModalEnFrame = true;
 		}
 	}
 	else
@@ -1290,6 +1477,9 @@ void actualizarYDibujarPartida(Juego *juego)
 	if (hoverMini && IsMouseButtonPressed(MOUSE_BUTTON_LEFT))
 	{
 		juego->mapaAmpliado = true;
+		juego->arrastrandoMapa = false;
+		juego->seMovioArrastre = false;
+		abrioModalEnFrame = true;
 	}
 
 	// VENTANA DESPLEGABLE FLOTANTE DEL MAPA (~88% DE LA PANTALLA)
@@ -1311,8 +1501,8 @@ void actualizarYDibujarPartida(Juego *juego)
 			Rectangle btnConfModal = {modal.x + modal.width - 372.0f, modal.y + 10.0f, 214.0f, 34.0f};
 			Rectangle btnCerrar = {modal.x + modal.width - 146.0f, modal.y + 10.0f, 130.0f, 34.0f};
 
-			bool hoverConfMod = juego->tieneSeleccion && detectarBoton(btnConfModal);
-			bool hoverCerrar = detectarBoton(btnCerrar);
+			bool hoverConfMod = !abrioModalEnFrame && juego->tieneSeleccion && detectarBoton(btnConfModal);
+			bool hoverCerrar = !abrioModalEnFrame && detectarBoton(btnCerrar);
 			if (hoverConfMod || hoverCerrar)
 			{
 				hoverBoton = true;
@@ -1371,7 +1561,7 @@ void actualizarYDibujarPartida(Juego *juego)
 		}
 
 		Rectangle areaModalMapa = {modal.x + 14.0f, modal.y + 52.0f, modal.width - 28.0f, modal.height - 66.0f};
-		manejarYRenderizarMapa(juego, actual, areaModalMapa, true, true, &hoverMapa, &hoverBoton);
+		manejarYRenderizarMapa(juego, actual, areaModalMapa, !abrioModalEnFrame, true, &hoverMapa, &hoverBoton);
 	}
 
 	// VENTANA DESPLEGABLE FLOTANTE DE LA FOTOGRAFIA (~90% DE LA PANTALLA)
@@ -1416,7 +1606,7 @@ void actualizarYDibujarPartida(Juego *juego)
 			DrawRectangleLinesEx(dst, 1.0f, COLOR_BORDE);
 		}
 
-		if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && (hoverCerrarFoto || !detectarBoton(modalFoto)))
+		if (!abrioModalEnFrame && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && (hoverCerrarFoto || !detectarBoton(modalFoto)))
 		{
 			juego->fotoAmpliada = false;
 		}
@@ -1453,48 +1643,96 @@ void actualizarYDibujarPartida(Juego *juego)
 	}
 }
 
-// pantalla final de puntaje y opciones de reinicio
+// pantalla final de puntaje, tabla Top 5 en binario y opciones de reinicio
 void actualizarYDibujarResultados(Juego *juego)
 {
-	int w = GetScreenWidth();
-	int h = GetScreenHeight();
+	int w = 1280;
+	int h = 720;
 	int maxPosible = juego->totalRondas * PUNTOS_MAX_RONDA;
 
-	float cardW = 520.0f;
-	float cardH = 420.0f;
+	float cardW = 620.0f;
+	float cardH = 580.0f;
 	Rectangle card = {((float)w - cardW) * 0.5f, ((float)h - cardH) * 0.5f, cardW, cardH};
-	DrawRectangleRounded(card, 0.05f, 12, COLOR_TARJETA);
-	DrawRectangleRoundedLinesEx(card, 0.05f, 12, 1.5f, COLOR_BORDE);
+	DrawRectangleRounded(card, 0.04f, 12, COLOR_TARJETA);
+	DrawRectangleRoundedLinesEx(card, 0.04f, 12, 1.5f, COLOR_BORDE);
 
 	const char *titulo = "PARTIDA FINALIZADA";
-	float anchoTit = medirAnchoTexto(juego->fontBold, titulo, 38.0f);
-	dibujarTexto(juego->fontBold, titulo, ((float)w - anchoTit) * 0.5f, card.y + 42.0f, 38.0f, COLOR_VERDE);
+	float anchoTit = medirAnchoTexto(juego->fontBold, titulo, 36.0f);
+	dibujarTexto(juego->fontBold, titulo, ((float)w - anchoTit) * 0.5f, card.y + 26.0f, 36.0f, COLOR_VERDE);
 
 	const char *resumen = TextFormat("Puntaje final: %d / %d", juego->puntaje, maxPosible);
-	float anchoRes = medirAnchoTexto(juego->fontRegular, resumen, 28.0f);
-	dibujarTexto(juego->fontRegular, resumen, ((float)w - anchoRes) * 0.5f, card.y + 108.0f, 28.0f, COLOR_DORADO);
+	float anchoRes = medirAnchoTexto(juego->fontBold, resumen, 26.0f);
+	dibujarTexto(juego->fontBold, resumen, ((float)w - anchoRes) * 0.5f, card.y + 74.0f, 26.0f, COLOR_DORADO);
 
-	Rectangle btnTabla = {((float)w - 270.0f) * 0.5f, card.y + 170.0f, 270.0f, 52.0f};
-	Rectangle btnReiniciar = {((float)w - 270.0f) * 0.5f, card.y + 240.0f, 270.0f, 52.0f};
-	Rectangle btnMenu = {((float)w - 270.0f) * 0.5f, card.y + 310.0f, 270.0f, 52.0f};
+	// Tabla Top 5 de clasificaciones almacenada en puntajes.bin
+	Rectangle panelTabla = {card.x + 40.0f, card.y + 120.0f, cardW - 80.0f, 285.0f};
+	DrawRectangleRounded(panelTabla, 0.04f, 10, COLOR_TARJETA_ALT);
+	DrawRectangleRoundedLinesEx(panelTabla, 0.04f, 10, 1.0f, COLOR_BORDE);
 
-	bool hoverTabla = detectarBoton(btnTabla);
+	const char *subTabla = "TOP 5 MEJORES PUNTAJES";
+	float anchoSub = medirAnchoTexto(juego->fontBold, subTabla, 19.0f);
+	dibujarTexto(juego->fontBold, subTabla, panelTabla.x + (panelTabla.width - anchoSub) * 0.5f, panelTabla.y + 14.0f, 19.0f, COLOR_TEXTO);
+	DrawLine((int)(panelTabla.x + 20.0f), (int)(panelTabla.y + 44.0f), (int)(panelTabla.x + panelTabla.width - 20.0f), (int)(panelTabla.y + 44.0f), COLOR_BORDE);
+
+	if (juego->totalTopPuntajes <= 0)
+	{
+		dibujarTextoCentrado(juego->fontRegular, "Sin registros guardados", panelTabla, 18.0f, COLOR_TEXTO_SUAVE);
+	}
+	else
+	{
+		bool yaMarcadoActual = false;
+		for (int i = 0; i < TOP_CLASIFICACIONES; i++)
+		{
+			float filaY = panelTabla.y + 54.0f + (float)i * 42.0f;
+			Rectangle fila = {panelTabla.x + 20.0f, filaY, panelTabla.width - 40.0f, 34.0f};
+
+			bool tieneDato = (i < juego->totalTopPuntajes);
+			bool esPuntajeActual = (tieneDato && !yaMarcadoActual && juego->topPuntajes[i] == juego->puntaje);
+			if (esPuntajeActual)
+			{
+				yaMarcadoActual = true;
+			}
+
+			Color bgFila = esPuntajeActual ? (Color){16, 185, 129, 38} : (Color){24, 32, 45, 180};
+			DrawRectangleRounded(fila, 0.22f, 8, bgFila);
+			if (esPuntajeActual)
+			{
+				DrawRectangleRoundedLinesEx(fila, 0.22f, 8, 1.0f, COLOR_VERDE);
+			}
+
+			Color colPos = (i == 0) ? COLOR_DORADO : (esPuntajeActual ? COLOR_VERDE_HOVER : COLOR_TEXTO_SUAVE);
+			dibujarTexto(juego->fontBold, TextFormat("#%d", i + 1), fila.x + 14.0f, fila.y + 7.0f, 18.0f, colPos);
+
+			if (tieneDato)
+			{
+				const char *etqPts = esPuntajeActual
+										 ? TextFormat("%d pts  (Esta partida)", juego->topPuntajes[i])
+										 : TextFormat("%d pts", juego->topPuntajes[i]);
+				float anchoPts = medirAnchoTexto(juego->fontBold, etqPts, 18.0f);
+				dibujarTexto(juego->fontBold, etqPts, fila.x + fila.width - anchoPts - 14.0f, fila.y + 7.0f, 18.0f,
+							 esPuntajeActual ? COLOR_VERDE_HOVER : COLOR_TEXTO);
+			}
+			else
+			{
+				const char *vacio = "---";
+				float anchoVacio = medirAnchoTexto(juego->fontRegular, vacio, 18.0f);
+				dibujarTexto(juego->fontRegular, vacio, fila.x + fila.width - anchoVacio - 14.0f, fila.y + 7.0f, 18.0f, COLOR_TEXTO_SUAVE);
+			}
+		}
+	}
+
+	Rectangle btnReiniciar = {card.x + 40.0f, card.y + 430.0f, cardW - 80.0f, 50.0f};
+	Rectangle btnMenu = {card.x + 40.0f, card.y + 494.0f, cardW - 80.0f, 50.0f};
+
 	bool hoverReiniciar = detectarBoton(btnReiniciar);
 	bool hoverMenu = detectarBoton(btnMenu);
-	SetMouseCursor((hoverTabla || hoverReiniciar || hoverMenu) ? MOUSE_CURSOR_POINTING_HAND : MOUSE_CURSOR_DEFAULT);
-
-	DrawRectangleRounded(btnTabla, 0.22f, 10, hoverTabla ? COLOR_VERDE_HOVER : COLOR_VERDE);
-	dibujarTextoCentrado(juego->fontBold, "VER CLASIFICACIONES", btnTabla, 21.0f, COLOR_FONDO);
+	SetMouseCursor((hoverReiniciar || hoverMenu) ? MOUSE_CURSOR_POINTING_HAND : MOUSE_CURSOR_DEFAULT);
 
 	DrawRectangleRounded(btnReiniciar, 0.22f, 10, hoverReiniciar ? COLOR_VERDE_HOVER : COLOR_VERDE);
 	dibujarTextoCentrado(juego->fontBold, "JUGAR DE NUEVO", btnReiniciar, 21.0f, COLOR_FONDO);
 
 	DrawRectangleRounded(btnMenu, 0.22f, 10, hoverMenu ? COLOR_AZUL_HOVER : COLOR_AZUL_BTN);
 	dibujarTextoCentrado(juego->fontBold, "MENU PRINCIPAL", btnMenu, 21.0f, COLOR_TEXTO);
-
-	if (hoverTabla && IsMouseButtonPressed(MOUSE_BUTTON_LEFT))
-	{
-	}
 
 	if (hoverReiniciar && IsMouseButtonPressed(MOUSE_BUTTON_LEFT))
 	{
