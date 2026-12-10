@@ -65,6 +65,7 @@ typedef struct
 	int totalRondas;
 	int totalLugares;
 	int indicesRonda[RONDAS_POR_PARTIDA];
+	bool mute;
 	bool tieneSeleccion;
 	bool rondaRespondida;
 	bool mapaAmpliado;
@@ -168,19 +169,60 @@ static Font cargarFuenteEspanol(const char *ruta, int baseSize, bool *cargada)
 // bucle principal de renderizado
 int main(void)
 {
+	srand(time(NULL));
 	const int anchoPantalla = 1280;
 	const int altoPantalla = 720;
+	EstadoJuego estadoAnterior = ESTADO_MENU;
 
 	SetConfigFlags(FLAG_MSAA_4X_HINT);
 	InitWindow(anchoPantalla, altoPantalla, "GeoMexico");
 	SetExitKey(KEY_NULL);
 	SetTargetFPS(60);
 
+	InitAudioDevice();
+	SetMasterVolume(1.0f);
+	Music mus = LoadMusicStream("assets/musica/menu.mp3");
+	PlayMusicStream(mus);
+
 	Juego juego = {0};
 	inicializarJuego(&juego);
 
 	while (!WindowShouldClose() && !juego.salir)
 	{
+		UpdateMusicStream(mus);
+		if(juego.estadoActual != estadoAnterior)
+		{
+			StopMusicStream(mus);
+			char nombre[50];
+			switch (juego.estadoActual)
+			{
+				case ESTADO_MENU:
+					mus = LoadMusicStream("assets/musica/menu.mp3");
+					break;
+
+				case ESTADO_JUEGO:
+					snprintf(nombre, 50, "assets/musica/puzzle-%d.mp3", 1 + rand() % 3);
+					mus = LoadMusicStream(nombre);
+					break;
+
+				case ESTADO_RESULTADOS:
+					snprintf(nombre, 50, "assets/musica/resultados-%d.mp3", 1 + rand() % 2);
+					mus = LoadMusicStream(nombre);
+					break;
+			}
+			PlayMusicStream(mus);
+		}
+		estadoAnterior = juego.estadoActual;
+
+		if (IsKeyPressed(KEY_S))
+		{
+			juego.mute = !juego.mute;
+			if(juego.mute)
+				StopMusicStream(mus);
+			else
+				PlayMusicStream(mus);
+
+		}
 		if (IsKeyPressed(KEY_F11))
 		{
 			ToggleFullscreen();
@@ -208,6 +250,7 @@ int main(void)
 	}
 
 	liberarRecursos(&juego);
+	CloseAudioDevice();
 	CloseWindow();
 
 	return 0;
@@ -216,13 +259,12 @@ int main(void)
 // configuracion inicial de variables, fuentes, datos y texturas base
 void inicializarJuego(Juego *juego)
 {
-	srand((unsigned int)time(NULL));
-
 	juego->estadoActual = ESTADO_MENU;
 	juego->puntaje = 0;
 	juego->rondaActual = 0;
 	juego->totalRondas = 0;
 	juego->totalLugares = 0;
+	juego->mute = false;
 	juego->tieneSeleccion = false;
 	juego->rondaRespondida = false;
 	juego->mapaAmpliado = false;
@@ -1419,7 +1461,7 @@ void actualizarYDibujarResultados(Juego *juego)
 	int maxPosible = juego->totalRondas * PUNTOS_MAX_RONDA;
 
 	float cardW = 520.0f;
-	float cardH = 380.0f;
+	float cardH = 420.0f;
 	Rectangle card = {((float)w - cardW) * 0.5f, ((float)h - cardH) * 0.5f, cardW, cardH};
 	DrawRectangleRounded(card, 0.05f, 12, COLOR_TARJETA);
 	DrawRectangleRoundedLinesEx(card, 0.05f, 12, 1.5f, COLOR_BORDE);
@@ -1432,18 +1474,27 @@ void actualizarYDibujarResultados(Juego *juego)
 	float anchoRes = medirAnchoTexto(juego->fontRegular, resumen, 28.0f);
 	dibujarTexto(juego->fontRegular, resumen, ((float)w - anchoRes) * 0.5f, card.y + 108.0f, 28.0f, COLOR_DORADO);
 
-	Rectangle btnReiniciar = {((float)w - 270.0f) * 0.5f, card.y + 190.0f, 270.0f, 52.0f};
-	Rectangle btnMenu = {((float)w - 270.0f) * 0.5f, card.y + 260.0f, 270.0f, 52.0f};
+	Rectangle btnTabla = {((float)w - 270.0f) * 0.5f, card.y + 170.0f, 270.0f, 52.0f};
+	Rectangle btnReiniciar = {((float)w - 270.0f) * 0.5f, card.y + 240.0f, 270.0f, 52.0f};
+	Rectangle btnMenu = {((float)w - 270.0f) * 0.5f, card.y + 310.0f, 270.0f, 52.0f};
 
+	bool hoverTabla = detectarBoton(btnTabla);
 	bool hoverReiniciar = detectarBoton(btnReiniciar);
 	bool hoverMenu = detectarBoton(btnMenu);
-	SetMouseCursor((hoverReiniciar || hoverMenu) ? MOUSE_CURSOR_POINTING_HAND : MOUSE_CURSOR_DEFAULT);
+	SetMouseCursor((hoverTabla || hoverReiniciar || hoverMenu) ? MOUSE_CURSOR_POINTING_HAND : MOUSE_CURSOR_DEFAULT);
+
+	DrawRectangleRounded(btnTabla, 0.22f, 10, hoverTabla ? COLOR_VERDE_HOVER : COLOR_VERDE);
+	dibujarTextoCentrado(juego->fontBold, "VER CLASIFICACIONES", btnTabla, 21.0f, COLOR_FONDO);
 
 	DrawRectangleRounded(btnReiniciar, 0.22f, 10, hoverReiniciar ? COLOR_VERDE_HOVER : COLOR_VERDE);
 	dibujarTextoCentrado(juego->fontBold, "JUGAR DE NUEVO", btnReiniciar, 21.0f, COLOR_FONDO);
 
 	DrawRectangleRounded(btnMenu, 0.22f, 10, hoverMenu ? COLOR_AZUL_HOVER : COLOR_AZUL_BTN);
 	dibujarTextoCentrado(juego->fontBold, "MENU PRINCIPAL", btnMenu, 21.0f, COLOR_TEXTO);
+
+	if (hoverTabla && IsMouseButtonPressed(MOUSE_BUTTON_LEFT))
+	{
+	}
 
 	if (hoverReiniciar && IsMouseButtonPressed(MOUSE_BUTTON_LEFT))
 	{
